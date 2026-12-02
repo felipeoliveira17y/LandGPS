@@ -42,12 +42,25 @@ Deno.serve(async (request) => {
   const { data: { user }, error: userError } = await supabase.auth.getUser();
   if (userError || !user) return json({ error: "Sessão inválida." }, 401);
 
-  const payload = await request.json().catch(() => null) as { plan?: string } | null;
+  const payload = await request.json().catch(() => null) as { plan?: string; action?: string } | null;
   const prices: Record<string, string | undefined> = {
     weekly: Deno.env.get("STRIPE_PRICE_WEEKLY"),
     monthly: Deno.env.get("STRIPE_PRICE_MONTHLY"),
     yearly: Deno.env.get("STRIPE_PRICE_YEARLY"),
   };
+  const stripe = new Stripe(stripeSecretKey, { timeout: 10000, maxNetworkRetries: 0 });
+  if (payload?.action === "prices") {
+    const entries = await Promise.allSettled(Object.entries(prices).map(async ([plan, id]) => {
+      if (!id) return null;
+      const price = await stripe.prices.retrieve(id);
+      if (!price.active || price.currency !== "brl" || price.unit_amount === null) return null;
+      return [plan, price.unit_amount] as const;
+    }));
+    const available = entries.flatMap(entry => entry.status === "fulfilled" && entry.value ? [entry.value] : []);
+    return available.length
+      ? json({ prices: Object.fromEntries(available) })
+      : json({ error: "Preços indisponíveis." }, 503);
+  }
   const plan = payload?.plan;
   if (typeof plan !== "string" || !Object.hasOwn(prices, plan)) {
     return json({ error: "Plano inválido." }, 400);
@@ -57,7 +70,6 @@ Deno.serve(async (request) => {
 
   const admin = createClient(supabaseUrl, serviceKey);
   const reservations = () => admin.from("checkout_reservations");
-  const stripe = new Stripe(stripeSecretKey, { timeout: 10000, maxNetworkRetries: 0 });
   try {
     const result = await resolveCheckout(stripe, {
       async claim() {

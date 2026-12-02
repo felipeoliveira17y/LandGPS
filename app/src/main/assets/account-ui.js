@@ -9,6 +9,8 @@
   };
   const byId = (id) => document.getElementById(id);
   const direct = window.Android?.getDistributionChannel?.() === "direct";
+  const billingPeriods = { weekly: "Semanal", monthly: "Mensal", yearly: "Anual" };
+  const priceFormat = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
   const native = () => typeof window.Android?.getAccountState === "function";
   const appSections = ["appToolbar", "mainTabs", "mainPage", "memorialPage", "satPage", "settingsModal"];
   let accountTrigger;
@@ -177,7 +179,28 @@
     byId("planModal").hidden = false;
     syncOverlays();
     byId("planTitle").focus();
+    if (direct) {
+      if (typeof window.Android?.getPlanPrices === "function") {
+        byId("planPricesStatus").textContent = "Consultando preços…";
+        window.Android.getPlanPrices();
+      } else {
+        window.receivePlanPrices({});
+      }
+    }
   }
+
+  window.receivePlanPrices = (prices) => {
+    if (!direct || !byId("planPricesStatus")) return;
+    let available = 0;
+    for (const plan of Object.keys(billingPeriods)) {
+      const amount = prices[plan];
+      const known = Number.isSafeInteger(amount) && amount >= 0;
+      byId("planPrice-" + plan).textContent = known ? priceFormat.format(amount / 100) : "Indisponível";
+      if (known) available++;
+    }
+    byId("planPricesStatus").textContent = available === Object.keys(billingPeriods).length
+      ? "" : "Os preços indisponíveis aqui podem ser consultados no pagamento.";
+  };
 
   function closePlans() {
     byId("planModal").hidden = true;
@@ -368,6 +391,7 @@
             <button class="account-close" id="planClose" type="button" aria-label="Fechar planos">×</button>
           </header>
           <p id="planActive" class="account-summary" hidden>Seu plano Pro está ativo.</p>
+          ${direct ? '<p class="account-summary"><strong>Plano Free</strong> · R$ 0,00</p>' : ""}
           ${direct ? "" : '<p class="auth-description">Os benefícios Pro ficam disponíveis quando uma assinatura ativa está vinculada à sua conta.</p>'}
             <ul class="pro-benefits">
               <li>Projetos e pontos sem limite do plano</li>
@@ -381,12 +405,15 @@
             <p class="auth-description">Pague por cartão de crédito, Pix ou boleto bancário conforme disponibilidade no Stripe. O Pix inicial pode ser confirmado em instantes. No boleto, o Pro é liberado após a compensação.</p>
             <fieldset id="planPeriods" class="plan-periods">
               <legend>Escolha o período</legend>
-              <label><input type="radio" name="plan" value="weekly"> Semanal</label>
-              <label><input type="radio" name="plan" value="monthly" checked> Mensal</label>
-              <label><input type="radio" name="plan" value="yearly"> Anual</label>
+              ${Object.entries(billingPeriods).map(([plan, label]) => `
+                <label>
+                  <input type="radio" name="plan" value="${plan}" ${plan === "monthly" ? "checked" : ""}>
+                  <span>${label}<strong class="plan-price" id="planPrice-${plan}">—</strong></span>
+                </label>`).join("")}
             </fieldset>
+            <p class="auth-hint" id="planPricesStatus" role="status"></p>
             <button class="auth-main navy" id="planSubmit" type="submit">Continuar para o pagamento</button>
-            <p class="auth-hint">O Stripe mostra o valor e a renovação antes de você confirmar.</p>
+            <p class="auth-hint">Confira a renovação antes de confirmar o pagamento.</p>
           </form>` : ""}
           <p id="planStatus" class="account-feedback" role="status"></p>
         </section>

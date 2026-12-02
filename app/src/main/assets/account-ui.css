@@ -204,10 +204,24 @@ body.account-overlay-open {
   border-radius: 20px 20px 0 0;
 }
 
+#planModal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: end center;
+  overflow: hidden;
+}
+
+#planModal[hidden] {
+  display: none;
+}
+
 #planModal .account-sheet {
+  box-sizing: border-box;
   max-height: calc(100dvh - 24px);
   min-width: 0;
-  overflow-y: auto;
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .account-head {
@@ -270,7 +284,7 @@ body.account-overlay-open {
 
 .plan-periods {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(82px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 102px), 1fr));
   gap: 7px;
   min-width: 0;
   margin: 0;
@@ -299,6 +313,20 @@ body.account-overlay-open {
   width: auto;
   margin: 0;
   accent-color: var(--navy);
+}
+
+.plan-periods label:has(:checked) {
+  border-color: var(--blue);
+  background: var(--selection);
+}
+
+.plan-price {
+  display: block;
+  font-weight: 750;
+}
+
+#planPricesStatus:empty {
+  display: none;
 }
 
 .auth-gate button:disabled,

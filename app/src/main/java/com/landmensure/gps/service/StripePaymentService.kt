@@ -15,6 +15,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -47,6 +48,23 @@ class StripePaymentService(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    private suspend fun request(accessToken: String, payload: JsonObject): CheckoutHttpResponse =
+        HttpClient(Android).use { client ->
+            val result = client.post("$functionsUrl/create-checkout") {
+                header(HttpHeaders.Authorization, "Bearer $accessToken")
+                contentType(ContentType.Application.Json)
+                accept(ContentType.Application.Json)
+                setBody(payload.toString())
+            }
+            CheckoutHttpResponse(result.status.value in 200..299, result.bodyAsText())
+        }
+
+    suspend fun getPlanPrices(accessToken: String): JsonObject? {
+        val response = request(accessToken, buildJsonObject { put("action", "prices") })
+        if (!response.successful) return null
+        return json.parseToJsonElement(response.body).jsonObject["prices"] as? JsonObject
+    }
+
     suspend fun startCheckout(
         context: Context,
         accessToken: String?,
@@ -55,18 +73,7 @@ class StripePaymentService(
         if (accessToken.isNullOrBlank()) return CheckoutResult.NotAuthenticated
 
         val response = runCatching {
-            HttpClient(Android).use { client ->
-                val result = client.post("$functionsUrl/create-checkout") {
-                    header(HttpHeaders.Authorization, "Bearer $accessToken")
-                    contentType(ContentType.Application.Json)
-                    accept(ContentType.Application.Json)
-                    setBody(buildJsonObject { put("plan", plan.backendId) }.toString())
-                }
-                CheckoutHttpResponse(
-                    successful = result.status.value in 200..299,
-                    body = result.bodyAsText(),
-                )
-            }
+            request(accessToken, buildJsonObject { put("plan", plan.backendId) })
         }.getOrElse { error ->
             return CheckoutResult.Failed("Não foi possível iniciar o pagamento: ${error.message ?: "erro de rede"}")
         }

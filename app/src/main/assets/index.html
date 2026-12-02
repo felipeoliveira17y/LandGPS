@@ -723,8 +723,11 @@
         border-color: var(--blue);
         background: var(--selection);
         color: var(--primary-ink);
-        box-shadow: inset 0 0 0 1px var(--blue);
+        font-weight: 750;
+        box-shadow: inset 0 0 0 1px var(--blue), 0 3px 0 var(--blue);
       }
+      .settings-choice:disabled { opacity: .65; }
+      .settings-choice[hidden] { display: none; }
       .satpage .brand:before {
         content: "MONITOR GNSS  •  SATÉLITES VISÍVEIS";
         display: block;
@@ -1268,8 +1271,36 @@
       }
     </style>
     <style>
-      .field-drawer > summary { padding: 7px 0; cursor: pointer; font-weight: 700; color: var(--primary-ink); }
-      .field-drawer > summary + * { margin-top: 10px; }
+      .field-drawer > summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: 44px;
+        padding: 8px 10px;
+        border-radius: 9px;
+        background: var(--soft);
+        cursor: pointer;
+        list-style: none;
+        font-weight: 750;
+        color: var(--primary-ink);
+      }
+      .field-drawer > summary::-webkit-details-marker { display: none; }
+      .field-drawer > summary::after {
+        content: "";
+        flex: none;
+        width: 9px;
+        height: 9px;
+        border: solid currentColor;
+        border-width: 0 2px 2px 0;
+        transform: rotate(45deg);
+        margin-inline-end: 5px;
+      }
+      .field-drawer[open] > summary { background: var(--selection); }
+      .field-drawer[open] > summary::after { transform: rotate(225deg); }
+      .field-drawer > summary + * { margin-top: 12px; }
+      #reviewHeights { padding-inline-start: 22px; }
+      #reviewHeights li + li { margin-top: 5px; }
       .field-drawer .action-groups { padding: 0; border: 0; box-shadow: none; }
       .saved-memorial { width: min(100%, 900px); margin: 12px auto; }
       .saved-memorial label { display: block; font-weight: 700; margin-bottom: 6px; }
@@ -1683,6 +1714,10 @@
           <div class="stat"><b>Área</b><span id="ha">0</span> ha</div>
           <div class="stat"><b>Perímetro</b><span id="per">0</span> m</div>
           </div>
+          <h3>Altura dos vértices</h3>
+          <p class="hint">Altitude elipsoidal medida pelo GNSS (WGS84), em metros.</p>
+          <p class="hint" id="reviewHeightsEmpty">As alturas aparecem após a coleta dos pontos.</p>
+          <ul id="reviewHeights" hidden></ul>
           <div class="table-wrap">
           <h3>Pontos do levantamento</h3>
           <p class="hint" id="pointsEmpty">Toque em “Coletar ponto” para adicionar o primeiro.</p>
@@ -1876,7 +1911,7 @@
           ><span><b>Mapa inicial</b><small>Camada exibida ao abrir</small></span
           ><select id="settingMap">
             <option value="osm">Mapa de ruas</option>
-            <option value="sat">Imagem de satélite</option>
+            <option value="sat" disabled>Imagem de satélite</option>
           </select></label
         ><label class="settings-field" for="settingTheme"
           ><span><b>Aparência</b><small>Tema da interface</small></span
@@ -1906,7 +1941,7 @@
       const SETTINGS_KEY = "landmensure_definicoes";
       function lerDefinicoes() {
         try {
-          return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+          return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") || {};
         } catch (_) {
           return {};
         }
@@ -1918,41 +1953,53 @@
       }
       function aplicarDefinicoes(d = lerDefinicoes()) {
         ajustarModoColeta(document.getElementById("tempoColeta"), d.coleta);
-        const tema = d.tema === "dark" ? "dark" : "light";
+        aplicarTema(d.tema);
+        trocarCamada(temPro() && d.mapa === "sat" ? "sat" : "osm");
+      }
+      function aplicarTema(valor) {
+        const tema = valor === "dark" ? "dark" : "light";
         document.documentElement.dataset.theme = tema;
         if (window.Android && typeof Android.setDarkBars === "function")
           Android.setDarkBars(tema === "dark");
-        const mapa = temPro() && d.mapa === "sat" ? "sat" : "osm";
-        if (baseAtual !== mapa) {
-          map.removeLayer(baseAtual === "sat" ? sat : osm);
-          (mapa === "sat" ? sat : osm).addTo(map);
-          baseAtual = mapa;
-        }
       }
-      function salvarDefinicoes() {
-        const d = {
-          coleta: document.getElementById("settingCapture").value,
-          mapa: document.getElementById("settingMap").value,
-          tema: document.getElementById("settingTheme").value,
-        };
+      function salvarDefinicoes(campo, valor) {
+        const d = { ...lerDefinicoes(), [campo]: valor };
         try {
           localStorage.setItem(SETTINGS_KEY, JSON.stringify(d));
-          aplicarDefinicoes(d);
-          sincronizarTemaMemorial();
+          if (campo === "coleta") ajustarModoColeta(document.getElementById("tempoColeta"), valor);
+          if (campo === "mapa") trocarCamada(valor);
+          if (campo === "tema") {
+            aplicarTema(valor);
+            sincronizarTemaMemorial();
+          }
           document.getElementById("settingsSaved").textContent =
             "Preferências salvas neste aparelho.";
         } catch (_) {
           document.getElementById("settingsSaved").textContent =
             "Não foi possível salvar as preferências.";
         }
+        sincronizarDefinicoes();
+      }
+      function sincronizarDefinicoes() {
+        const d = lerDefinicoes();
+        ajustarModoColeta(document.getElementById("settingCapture"), d.coleta);
+        document.getElementById("settingMap").value = temPro() && d.mapa === "sat" ? "sat" : "osm";
+        document.getElementById("settingTheme").value = document.documentElement.dataset.theme;
+        document.querySelectorAll(".settings-choice").forEach((button) => {
+          const select = document.getElementById(button.dataset.select);
+          const option = [...select.options].find(item => item.value === button.value);
+          button.hidden = option.hidden;
+          button.disabled = option.disabled;
+          button.textContent = select.id === "settingMap" && option.disabled
+            ? option.text + " · Pro" : option.text;
+          const selected = select.value === option.value;
+          button.classList.toggle("active", selected);
+          button.setAttribute("aria-pressed", String(selected));
+        });
       }
       function abrirDefinicoes() {
-        const d = lerDefinicoes(),
-          modal = document.getElementById("settingsModal");
-        ajustarModoColeta(document.getElementById("settingCapture"), d.coleta);
-        document.getElementById("settingMap").value = temPro() ? d.mapa || "osm" : "osm";
-        document.getElementById("settingTheme").value =
-          d.tema === "dark" ? "dark" : "light";
+        sincronizarDefinicoes();
+        const modal = document.getElementById("settingsModal");
         modal.hidden = false;
         document.body.style.overflow = "hidden";
         requestAnimationFrame(() => modal.classList.add("is-open"));
@@ -1996,7 +2043,7 @@
       function inicializarDefinicoes() {
         aplicarDefinicoes();
         sincronizarTemaMemorial();
-        ["settingCapture", "settingMap", "settingTheme"].forEach((id) => {
+        Object.entries({ settingCapture: "coleta", settingMap: "mapa", settingTheme: "tema" }).forEach(([id, campo]) => {
           const el = document.getElementById(id);
           const box = document.createElement("div");
           box.className = "settings-choices";
@@ -2004,20 +2051,14 @@
             const b = document.createElement("button");
             b.type = "button";
             b.className = "settings-choice";
-            b.textContent = o.text;
-            b.onclick = () => {
-              el.value = o.value;
-              salvarDefinicoes();
-              box
-                .querySelectorAll("button")
-                .forEach((x) => x.classList.remove("active"));
-              b.classList.add("active");
-            };
-            if (o.value === el.value) b.classList.add("active");
+            b.dataset.select = id;
+            b.value = o.value;
+            b.onclick = () => salvarDefinicoes(campo, o.value);
             box.appendChild(b);
           });
           el.parentNode.appendChild(box);
         });
+        sincronizarDefinicoes();
         document.addEventListener("keydown", (e) => {
           if (
             e.key === "Escape" &&
@@ -2033,7 +2074,7 @@
       );
       const sat = L.tileLayer(
         "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        { maxZoom: 20, attribution: "Esri World Imagery" },
+        { maxZoom: 20, maxNativeZoom: 18, attribution: "Esri World Imagery" },
       );
       const map = L.map("map", { layers: [osm] }).setView([0, 0], 2);
       let baseAtual = "osm",
@@ -2206,6 +2247,15 @@
         }
         let tb = document.getElementById("tb");
         const temPontos = pontos.length > 0;
+        const alturas = document.getElementById("reviewHeights");
+        alturas.hidden = !temPontos;
+        document.getElementById("reviewHeightsEmpty").hidden = temPontos;
+        alturas.replaceChildren(...pontos.map((p, index) => {
+          const item = document.createElement("li");
+          const altura = Number.isFinite(p.altitude) ? textoAltitude(p) + " m" : "altura não registrada";
+          item.textContent = (p.nome || nomePadrao(index)) + " — " + altura;
+          return item;
+        }));
         document.getElementById("pointsEmpty").hidden = temPontos;
         document.getElementById("pointsTable").hidden = !temPontos;
         document.getElementById("mapHint").textContent = poligonoGerado
@@ -2630,16 +2680,14 @@
         atualizarDados();
       }
       function alternarMapa() {
-        if (baseAtual === "osm") {
-          if (!exigirPro()) return;
-          map.removeLayer(osm);
-          sat.addTo(map);
-          baseAtual = "sat";
-        } else {
-          map.removeLayer(sat);
-          osm.addTo(map);
-          baseAtual = "osm";
-        }
+        if (baseAtual === "osm" && !exigirPro()) return;
+        trocarCamada(baseAtual === "osm" ? "sat" : "osm");
+      }
+      function trocarCamada(mapa) {
+        if (baseAtual === mapa) return;
+        map.removeLayer(baseAtual === "sat" ? sat : osm);
+        (mapa === "sat" ? sat : osm).addTo(map);
+        baseAtual = mapa;
       }
       function chaveLevantamento(tipo) {
         if (!surveyOwner) throw new Error("Entre na sua conta para acessar os levantamentos.");
@@ -3158,11 +3206,12 @@
         atualizarDados();
       }
       window.addEventListener("landmensure:entitlement", (event) => {
-        if (event.detail.pro && event.detail.changed) {
+        if (event.detail.changed) {
           ajustarModoColeta(document.getElementById("tempoColeta"), lerDefinicoes().coleta);
+          trocarCamada(temPro() && lerDefinicoes().mapa === "sat" ? "sat" : "osm");
         }
         document.querySelector('#settingMap option[value="sat"]').disabled = !temPro();
-        if (!temPro() && baseAtual === "sat") alternarMapa();
+        sincronizarDefinicoes();
         if (!temPro() && !document.getElementById("memorialPage").hidden) mostrarTela("gnss");
         exibirSincronizacao();
       });

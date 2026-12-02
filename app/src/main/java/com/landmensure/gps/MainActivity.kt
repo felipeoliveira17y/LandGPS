@@ -339,6 +339,17 @@ class MainActivity : Activity() {
                 publishAuthResult(result)
             }
         }
+        @JavascriptInterface fun getPlanPrices() {
+            if (!BuildConfig.EXTERNAL_CHECKOUT_ENABLED) return
+            accountScope.launch {
+                val token = authService.currentSession()?.accessToken
+                val prices = token?.let {
+                    runCatching { StripePaymentService().getPlanPrices(it) }.getOrNull()
+                }
+                val payload = prices?.toString() ?: "{}"
+                webView.evaluateJavascript("window.receivePlanPrices?.($payload)", null)
+            }
+        }
         @JavascriptInterface fun subscribe(plan: String) {
             if (!BuildConfig.EXTERNAL_CHECKOUT_ENABLED) return
             val selectedPlan = when (plan) {
