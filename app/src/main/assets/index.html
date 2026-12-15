@@ -1460,6 +1460,7 @@
             </button>
             <input id="gnssKmlInput" type="file" accept=".kml,application/vnd.google-earth.kml+xml" hidden onchange="abrirKmlSelecionado(event)" aria-label="Selecionar arquivo KML">
           </div>
+          <p class="field-notice" id="kmlNotice" role="status" aria-live="polite"></p>
           <p class="field-notice" id="captureNotice" role="status"></p>
         </section>
         <div class="card" id="gpsfix">
@@ -2089,6 +2090,7 @@
         pontos = [],
         markers = [],
         poly = null,
+        kmlLayer = L.featureGroup().addTo(map),
         poligonoGerado = false;
       let surveyOwner = null;
       const temPro = () => document.documentElement.dataset.plan === "pro";
@@ -2109,33 +2111,108 @@
         input.value = "";
         if (!file) return;
 
-        mostrarTela("memorial");
-        const status = document.getElementById("savedMemorialStatus");
+        const status = document.getElementById("kmlNotice");
         if (!/\.kml$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
-          status.textContent = "Selecione um arquivo .kml de até 10 MB.";
+          status.textContent = "Selecione um arquivo .kml válido de até 10 MB.";
           return;
         }
 
-        status.textContent = "Importando KML e calculando a prévia do memorial…";
+        status.textContent = "Lendo arquivo KML…";
         try {
           const kml = await file.text();
-          const frame = document.getElementById("memorialFrame");
-          const abrirProjeto = frame.contentWindow?.landmensureOpenProject;
-          if (typeof abrirProjeto !== "function") {
-            throw new Error("O Memorial KML ainda está carregando. Tente selecionar o arquivo novamente.");
+          const documentKml = new DOMParser().parseFromString(kml, "application/xml");
+          if (documentKml.querySelector("parsererror") || documentKml.documentElement?.localName !== "kml") {
+            throw new Error("O arquivo selecionado não contém um KML válido.");
           }
-          const nome = file.name.replace(/\.kml$/i, "");
-          await abrirProjeto.call(frame.contentWindow, kml, nome);
-          const gerar = frame.contentDocument?.getElementById("btnGerar");
-          if (!gerar || gerar.disabled) {
-            throw new Error("O KML foi carregado, mas não foi possível gerar a prévia do memorial.");
+
+          const temporaryLayer = L.featureGroup();
+          const placemarks = Array.from(documentKml.getElementsByTagNameNS("*", "Placemark"));
+          let geometryCount = 0;
+          let vertexCount = 0;
+          const coordinates = (element) => {
+            const tuples = element?.textContent?.trim().split(/\s+/).filter(Boolean) ?? [];
+            return tuples.map((tuple) => {
+              const values = tuple.split(",");
+              const lng = Number(values[0]);
+              const lat = Number(values[1]);
+              const altitude = values.length > 2 && values[2] !== "" ? Number(values[2]) : null;
+              if (!Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lng) > 180 || Math.abs(lat) > 90) {
+                throw new Error("O KML contém coordenadas inválidas.");
+              }
+              return { lat, lng, altitude: Number.isFinite(altitude) ? altitude : null };
+            });
+          };
+          const addVertices = (points, label) => {
+            points.forEach((point, index) => {
+              vertexCount++;
+              if (vertexCount > 10000) throw new Error("O KML ultrapassa o limite de 10.000 vértices.");
+              const title = points.length > 1 ? `${label} · V${index + 1}` : label;
+              const altitude = point.altitude === null ? "" : `<br>Altitude: ${point.altitude.toFixed(2)} m`;
+              temporaryLayer.addLayer(
+                L.circleMarker([point.lat, point.lng], {
+                  radius: 6, color: "#ffffff", weight: 2, fillColor: "#e65100", fillOpacity: 1,
+                }).bindPopup(`${escapeHtml(title)}<br>Lat: ${point.lat.toFixed(8)}<br>Lon: ${point.lng.toFixed(8)}${altitude}`)
+                  .bindTooltip(title),
+              );
+            });
+          };
+
+          placemarks.forEach((placemark, placemarkIndex) => {
+            const name = limparTexto(
+              placemark.getElementsByTagNameNS("*", "name")[0]?.textContent,
+              120,
+            ) || `KML ${placemarkIndex + 1}`;
+            const polygons = Array.from(placemark.getElementsByTagNameNS("*", "Polygon"));
+            const lines = Array.from(placemark.getElementsByTagNameNS("*", "LineString"));
+            const pointGeometries = Array.from(placemark.getElementsByTagNameNS("*", "Point"));
+
+            polygons.forEach((polygon) => {
+              const rings = Array.from(polygon.getElementsByTagNameNS("*", "LinearRing"))
+                .map((ring) => coordinates(ring.getElementsByTagNameNS("*", "coordinates")[0]))
+                .filter((ring) => ring.length >= 3);
+              if (!rings.length) return;
+              temporaryLayer.addLayer(L.polygon(rings.map((ring) => ring.map((point) => [point.lat, point.lng])), {
+                color: "#e65100", weight: 3, fillColor: "#ff9800", fillOpacity: 0.18,
+              }).bindPopup(escapeHtml(name)));
+              const outerRing = rings[0];
+              const first = outerRing[0];
+              const last = outerRing.at(-1);
+              const closed = first.lat === last.lat && first.lng === last.lng;
+              addVertices(closed ? outerRing.slice(0, -1) : outerRing, name);
+              geometryCount++;
+            });
+
+            lines.forEach((line) => {
+              const points = coordinates(line.getElementsByTagNameNS("*", "coordinates")[0]);
+              if (!points.length) return;
+              temporaryLayer.addLayer(L.polyline(points.map((point) => [point.lat, point.lng]), {
+                color: "#e65100", weight: 4,
+              }).bindPopup(escapeHtml(name)));
+              addVertices(points, name);
+              geometryCount++;
+            });
+
+            pointGeometries.forEach((pointGeometry) => {
+              const points = coordinates(pointGeometry.getElementsByTagNameNS("*", "coordinates")[0]);
+              if (!points.length) return;
+              addVertices(points, name);
+              geometryCount += points.length;
+            });
+          });
+
+          if (!geometryCount || !temporaryLayer.getLayers().length) {
+            throw new Error("O KML não contém pontos, linhas ou polígonos compatíveis para exibir no mapa.");
           }
-          gerar.click();
-          status.textContent = "KML carregado. A prévia do memorial está pronta para o registro.";
+          const bounds = temporaryLayer.getBounds();
+          kmlLayer.clearLayers();
+          temporaryLayer.eachLayer((layer) => kmlLayer.addLayer(layer));
+          if (vertexCount === 1) map.setView(bounds.getCenter(), 17);
+          else map.fitBounds(bounds, { padding: [24, 24], maxZoom: 18 });
+          status.textContent = `KML ${file.name} exibido no mapa GNSS · ${geometryCount} geometria(s) · ${vertexCount} vértice(s).`;
         } catch (error) {
           status.textContent = error instanceof Error
             ? error.message
-            : "Não foi possível importar esse arquivo KML.";
+            : "Não foi possível exibir esse arquivo KML no mapa GNSS.";
         }
       }
       function limiteColeta() {
