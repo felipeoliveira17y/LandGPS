@@ -1452,6 +1452,13 @@
               </svg>
               Coletar ponto
             </button>
+            <button id="btnInserirKml" class="gray" type="button" onclick="inserirKml()">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M12 16V4m0 0L7 9m5-5 5 5M5 14v5h14v-5" />
+              </svg>
+              Inserir KML
+            </button>
+            <input id="gnssKmlInput" type="file" accept=".kml,application/vnd.google-earth.kml+xml" hidden onchange="abrirKmlSelecionado(event)" aria-label="Selecionar arquivo KML">
           </div>
           <p class="field-notice" id="captureNotice" role="status"></p>
         </section>
@@ -2089,6 +2096,47 @@
         if (temPro()) return true;
         window.landmensureAccount?.openPlans();
         return false;
+      }
+      function inserirKml() {
+        if (!exigirPro()) return;
+        const input = document.getElementById("gnssKmlInput");
+        input.value = "";
+        input.click();
+      }
+      async function abrirKmlSelecionado(event) {
+        const input = event.currentTarget;
+        const file = input.files?.[0];
+        input.value = "";
+        if (!file) return;
+
+        mostrarTela("memorial");
+        const status = document.getElementById("savedMemorialStatus");
+        if (!/\.kml$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
+          status.textContent = "Selecione um arquivo .kml de até 10 MB.";
+          return;
+        }
+
+        status.textContent = "Importando KML e calculando a prévia do memorial…";
+        try {
+          const kml = await file.text();
+          const frame = document.getElementById("memorialFrame");
+          const abrirProjeto = frame.contentWindow?.landmensureOpenProject;
+          if (typeof abrirProjeto !== "function") {
+            throw new Error("O Memorial KML ainda está carregando. Tente selecionar o arquivo novamente.");
+          }
+          const nome = file.name.replace(/\.kml$/i, "");
+          await abrirProjeto.call(frame.contentWindow, kml, nome);
+          const gerar = frame.contentDocument?.getElementById("btnGerar");
+          if (!gerar || gerar.disabled) {
+            throw new Error("O KML foi carregado, mas não foi possível gerar a prévia do memorial.");
+          }
+          gerar.click();
+          status.textContent = "KML carregado. A prévia do memorial está pronta para o registro.";
+        } catch (error) {
+          status.textContent = error instanceof Error
+            ? error.message
+            : "Não foi possível importar esse arquivo KML.";
+        }
       }
       function limiteColeta() {
         if (temPro()) return "";
