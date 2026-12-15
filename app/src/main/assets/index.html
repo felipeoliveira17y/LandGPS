@@ -1723,7 +1723,7 @@
           <div class="stat"><b>Perímetro</b><span id="per">0</span> m</div>
           </div>
           <h3>Altura dos vértices</h3>
-          <p class="hint">Altitude elipsoidal medida pelo GNSS (WGS84), em metros.</p>
+          <p class="hint">Altitude elipsoidal informada pelo KML ou medida pelo GNSS (WGS84), em metros.</p>
           <p class="hint" id="reviewHeightsEmpty">As alturas aparecem após a coleta dos pontos.</p>
           <ul id="reviewHeights" hidden></ul>
           <div class="table-wrap">
@@ -2111,6 +2111,7 @@
         input.value = "";
         if (!file) return;
 
+        const importOwner = surveyOwner;
         const status = document.getElementById("kmlNotice");
         if (!/\.kml$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
           status.textContent = "Selecione um arquivo .kml válido de até 10 MB.";
@@ -2127,8 +2128,38 @@
 
           const temporaryLayer = L.featureGroup();
           const placemarks = Array.from(documentKml.getElementsByTagNameNS("*", "Placemark"));
+          const pointVertices = [];
+          const polygonVertices = [];
+          const lineVertices = [];
           let geometryCount = 0;
           let vertexCount = 0;
+          const countVertices = (points) => {
+            vertexCount += points.length;
+            if (vertexCount > 10000) throw new Error("O KML ultrapassa o limite de 10.000 vértices.");
+          };
+          const metadata = (placemark) => {
+            const data = Array.from(placemark.getElementsByTagNameNS("*", "Data"));
+            const value = (key) => {
+              const item = data.find((entry) => entry.getAttribute("name") === key);
+              const raw = item?.getElementsByTagNameNS("*", "value")[0]?.textContent?.trim();
+              if (!raw) return null;
+              const number = Number(raw);
+              return Number.isFinite(number) ? number : null;
+            };
+            return {
+              altitude: value("altitude_elipsoidal_WGS84_m"),
+              verticalAccuracy: value("precisao_vertical_m"),
+            };
+          };
+          const namedVertices = (points, label, details) => points.map((point, index) => ({
+            lat: point.lat,
+            lng: point.lng,
+            nome: points.length > 1 ? `${label} V${index + 1}` : label,
+            ...((Number.isFinite(point.altitude) || Number.isFinite(details.altitude))
+              ? { altitude: Number.isFinite(point.altitude) ? point.altitude : details.altitude }
+              : {}),
+            ...(Number.isFinite(details.verticalAccuracy) ? { verticalAccuracy: details.verticalAccuracy } : {}),
+          }));
           const coordinates = (element) => {
             const tuples = element?.textContent?.trim().split(/\s+/).filter(Boolean) ?? [];
             return tuples.map((tuple) => {
@@ -2142,20 +2173,6 @@
               return { lat, lng, altitude: Number.isFinite(altitude) ? altitude : null };
             });
           };
-          const addVertices = (points, label) => {
-            points.forEach((point, index) => {
-              vertexCount++;
-              if (vertexCount > 10000) throw new Error("O KML ultrapassa o limite de 10.000 vértices.");
-              const title = points.length > 1 ? `${label} · V${index + 1}` : label;
-              const altitude = point.altitude === null ? "" : `<br>Altitude: ${point.altitude.toFixed(2)} m`;
-              temporaryLayer.addLayer(
-                L.circleMarker([point.lat, point.lng], {
-                  radius: 6, color: "#ffffff", weight: 2, fillColor: "#e65100", fillOpacity: 1,
-                }).bindPopup(`${escapeHtml(title)}<br>Lat: ${point.lat.toFixed(8)}<br>Lon: ${point.lng.toFixed(8)}${altitude}`)
-                  .bindTooltip(title),
-              );
-            });
-          };
 
           placemarks.forEach((placemark, placemarkIndex) => {
             const name = limparTexto(
@@ -2165,12 +2182,14 @@
             const polygons = Array.from(placemark.getElementsByTagNameNS("*", "Polygon"));
             const lines = Array.from(placemark.getElementsByTagNameNS("*", "LineString"));
             const pointGeometries = Array.from(placemark.getElementsByTagNameNS("*", "Point"));
+            const details = metadata(placemark);
 
             polygons.forEach((polygon) => {
               const rings = Array.from(polygon.getElementsByTagNameNS("*", "LinearRing"))
                 .map((ring) => coordinates(ring.getElementsByTagNameNS("*", "coordinates")[0]))
                 .filter((ring) => ring.length >= 3);
               if (!rings.length) return;
+              countVertices(rings.flat());
               temporaryLayer.addLayer(L.polygon(rings.map((ring) => ring.map((point) => [point.lat, point.lng])), {
                 color: "#e65100", weight: 3, fillColor: "#ff9800", fillOpacity: 0.18,
               }).bindPopup(escapeHtml(name)));
@@ -2178,37 +2197,82 @@
               const first = outerRing[0];
               const last = outerRing.at(-1);
               const closed = first.lat === last.lat && first.lng === last.lng;
-              addVertices(closed ? outerRing.slice(0, -1) : outerRing, name);
+              polygonVertices.push(...namedVertices(closed ? outerRing.slice(0, -1) : outerRing, name, details));
               geometryCount++;
             });
 
             lines.forEach((line) => {
               const points = coordinates(line.getElementsByTagNameNS("*", "coordinates")[0]);
               if (!points.length) return;
+              countVertices(points);
               temporaryLayer.addLayer(L.polyline(points.map((point) => [point.lat, point.lng]), {
                 color: "#e65100", weight: 4,
               }).bindPopup(escapeHtml(name)));
-              addVertices(points, name);
+              lineVertices.push(...namedVertices(points, name, details));
               geometryCount++;
             });
 
             pointGeometries.forEach((pointGeometry) => {
               const points = coordinates(pointGeometry.getElementsByTagNameNS("*", "coordinates")[0]);
               if (!points.length) return;
-              addVertices(points, name);
-              geometryCount += points.length;
+              countVertices(points);
+              pointVertices.push(...namedVertices(points, name, details));
+              geometryCount++;
             });
           });
 
-          if (!geometryCount || !temporaryLayer.getLayers().length) {
+          const importedVertices = pointVertices.length
+            ? pointVertices
+            : polygonVertices.length ? polygonVertices : lineVertices;
+          if (!geometryCount || !importedVertices.length) {
             throw new Error("O KML não contém pontos, linhas ou polígonos compatíveis para exibir no mapa.");
           }
+
+          if (pontos.length && !await dialogo({
+            titulo: "Substituir pontos do levantamento?",
+            mensagem: "Os pontos atuais serão substituídos pelos vértices do arquivo KML.",
+            acao: "Substituir pontos",
+            cancelar: true,
+            perigo: true,
+          })) {
+            status.textContent = "Importação cancelada. Os pontos atuais foram mantidos.";
+            return;
+          }
+          if (surveyOwner !== importOwner) {
+            throw new Error("A conta mudou durante a importação. Selecione o KML novamente.");
+          }
+
+          pontos = importedVertices.map((point, index) => ({
+            lat: point.lat,
+            lng: point.lng,
+            nome: limparTexto(point.nome) || nomePadrao(index),
+            accuracy: null,
+            ...(Number.isFinite(point.altitude) ? { altitude: point.altitude } : {}),
+            ...(Number.isFinite(point.verticalAccuracy) ? { verticalAccuracy: point.verticalAccuracy } : {}),
+            origem: "KML",
+          }));
+          const projectName = document.getElementById("projeto");
+          if (!limparTexto(projectName.value, 120)) {
+            projectName.value = limparTexto(file.name.replace(/\.kml$/i, ""), 120);
+          }
+          if (poly) map.removeLayer(poly);
+          poly = null;
+          poligonoGerado = polygonVertices.length > 0;
           const bounds = temporaryLayer.getBounds();
           kmlLayer.clearLayers();
           temporaryLayer.eachLayer((layer) => kmlLayer.addLayer(layer));
-          if (vertexCount === 1) map.setView(bounds.getCenter(), 17);
-          else map.fitBounds(bounds, { padding: [24, 24], maxZoom: 18 });
-          status.textContent = `KML ${file.name} exibido no mapa GNSS · ${geometryCount} geometria(s) · ${vertexCount} vértice(s).`;
+          document.getElementById("acc").textContent = "—";
+          atualizarDados();
+          if (temporaryLayer.getLayers().length) {
+            map.fitBounds(bounds, { padding: [24, 24], maxZoom: 18 });
+          } else if (importedVertices.length === 1) {
+            map.setView([importedVertices[0].lat, importedVertices[0].lng], 17);
+          } else {
+            map.fitBounds(L.latLngBounds(importedVertices.map((point) => [point.lat, point.lng])), {
+              padding: [24, 24], maxZoom: 18,
+            });
+          }
+          status.textContent = `KML ${file.name} exibido no GNSS · ${pontos.length} vértices na revisão. O arquivo não informa acurácia nem satélites.`;
         } catch (error) {
           status.textContent = error instanceof Error
             ? error.message
